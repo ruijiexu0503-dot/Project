@@ -10,9 +10,18 @@
 #SBATCH --output=DynamicEdgeGraph/dynamic_retrieval/logs/gold200-ranker-%j.out
 #SBATCH --error=DynamicEdgeGraph/dynamic_retrieval/logs/gold200-ranker-%j.err
 set -euo pipefail
-ROOT=/hkfs/home/project/hk-project-p0025545/dv3352/Project
-cd "$ROOT"
-export OMP_NUM_THREADS=12 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True PYTHONUNBUFFERED=1 TRANSFORMERS_OFFLINE=1 HF_HUB_OFFLINE=1
+cd "${SLURM_SUBMIT_DIR}"
+if [[ -f current/env.sh ]]; then
+  source current/env.sh
+fi
+export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK}" PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+export PYTHONUNBUFFERED=1 TRANSFORMERS_OFFLINE=1 HF_HUB_OFFLINE=1
 DATA=DynamicEdgeGraph/dynamic_retrieval/runs/gold200_frozen_ranker_v1_20261119
-OUT="$DATA/training_gain_a_horeka_${SLURM_JOB_ID}"
-EvidenceNet/.venv_qwen/bin/python DynamicEdgeGraph/dynamic_retrieval/src/train_gold_frozen_ranker.py --data "$DATA" --out "$OUT" --model EvidenceNet/models/Qwen3-Embedding-0.6B --epochs 12 --batch-size 64 --seed 17 --enable-a-head --gain-weight 0.2
+OUT="$DATA/training_state_ranker_${SLURM_JOB_ID}"
+EvidenceNet/.venv_qwen/bin/python DynamicEdgeGraph/dynamic_retrieval/src/train_gold_frozen_ranker.py \
+  --data "$DATA" \
+  --out "$OUT" \
+  --model EvidenceNet/models/Qwen3-Embedding-0.6B \
+  --epochs 12 \
+  --batch-size 64 \
+  --seed 17

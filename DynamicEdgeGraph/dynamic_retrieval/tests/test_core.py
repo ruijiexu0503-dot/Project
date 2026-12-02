@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
 from checkpoint import load_checkpoint, save_checkpoint
 from losses import masked_auxiliary_cross_entropy, multi_positive_ranking_loss
 from model import DynamicEdgeConfig, DynamicEdgeRanker
-from train_gold_frozen_ranker import gain_labels_for_state
+from state_supervision import state_gains
 
 
 def synthetic_batch():
@@ -159,14 +159,10 @@ class NetworkTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(total))
         self.assertEqual(gain_info["valid_labels"], 2)
 
-    def test_gain_labels_only_mark_gold_completion_states(self):
-        gold = ["A", "B", "C"]
-        labels, mask = gain_labels_for_state(gold, ["C", "noise", "B"], ["A"])
-        self.assertTrue(torch.equal(labels, torch.tensor([1, 0, 1])))
-        self.assertTrue(torch.equal(mask, torch.tensor([True, False, True])))
-        complete_labels, complete_mask = gain_labels_for_state(gold, ["C", "A", "noise"], ["A", "B"])
-        self.assertTrue(torch.equal(complete_labels, torch.tensor([2, 0, 0])))
-        self.assertTrue(torch.equal(complete_mask, torch.tensor([True, False, False])))
+    def test_claim_gains_keep_unreviewed_distractors_unknown(self):
+        supports = (frozenset({"A"}), frozenset({"B"}), frozenset({"C"}))
+        self.assertEqual(state_gains(supports, ["A"], ["C", "noise", "B"]), [1, None, 1])
+        self.assertEqual(state_gains(supports, ["A", "B"], ["C", "noise"]), [2, None])
 
     def test_gradient_update_and_checkpoint_replay(self):
         batch = synthetic_batch()

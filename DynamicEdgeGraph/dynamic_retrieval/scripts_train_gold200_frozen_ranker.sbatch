@@ -10,10 +10,13 @@
 #SBATCH --error=DynamicEdgeGraph/dynamic_retrieval/logs/gold200-ranker-%j.err
 set -euo pipefail
 cd "${SLURM_SUBMIT_DIR}"
-source current/env.sh
-export OMP_NUM_THREADS=8 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+if [[ -f current/env.sh ]]; then
+  source current/env.sh
+fi
+export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK}" PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+export PYTHONUNBUFFERED=1 TRANSFORMERS_OFFLINE=1 HF_HUB_OFFLINE=1
 DATA=DynamicEdgeGraph/dynamic_retrieval/runs/gold200_frozen_ranker_v1_20261119
-OUT="$DATA/training_${SLURM_JOB_ID}"
+OUT="$DATA/training_state_ranker_${SLURM_JOB_ID}"
 EvidenceNet/.venv_qwen/bin/python DynamicEdgeGraph/dynamic_retrieval/src/train_gold_frozen_ranker.py \
   --data "$DATA" \
   --out "$OUT" \
