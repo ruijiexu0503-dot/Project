@@ -31,6 +31,10 @@ class DynamicEdgeConfig:
     enable_a_head: bool = False
     enable_e_head: bool = False
     view_mode: str = "split_views"
+    scoring_mode: str = "legacy"
+    base_score_formula: str = "none"
+    residual_delta_mode: str = "unbounded"
+    residual_delta_scale: float = 1.0
     network_version: str = NETWORK_VERSION
 
     def __post_init__(self) -> None:
@@ -44,6 +48,20 @@ class DynamicEdgeConfig:
             raise ValueError(f"route features must use the frozen {ROUTE_FEATURE_DIM}-D schema")
         if self.view_mode not in {"split_views", "joint_legacy"}:
             raise ValueError("view_mode must be split_views or joint_legacy")
+        if self.scoring_mode not in {"legacy", "residual"}:
+            raise ValueError("scoring_mode must be legacy or residual")
+        if self.scoring_mode == "legacy" and self.base_score_formula != "none":
+            raise ValueError("legacy scoring requires base_score_formula=none")
+        if self.scoring_mode == "residual" and self.base_score_formula != "global_log_rrf_rank_v1":
+            raise ValueError("residual scoring requires global_log_rrf_rank_v1")
+        if self.residual_delta_mode not in {"unbounded", "bounded_tanh"}:
+            raise ValueError("residual_delta_mode must be unbounded or bounded_tanh")
+        if self.residual_delta_scale <= 0:
+            raise ValueError("residual_delta_scale must be positive")
+        if self.scoring_mode == "legacy" and (
+            self.residual_delta_mode != "unbounded" or self.residual_delta_scale != 1.0
+        ):
+            raise ValueError("legacy scoring cannot configure residual delta")
         if self.network_version != NETWORK_VERSION:
             raise ValueError(f"unsupported network version: {self.network_version}")
 
@@ -131,6 +149,11 @@ class DynamicEdgeRanker(nn.Module):
         self.edge_update = _mlp(3 * config.dim, config.hidden, config.dim, config.dropout)
         self.edge_norm = nn.LayerNorm(config.dim)
         self.rank_mlp = _mlp(7 * config.dim + 4, config.hidden, 1, config.dropout)
+        if config.scoring_mode == "residual":
+            # Epoch zero must be exactly the frozen base retriever. Only the new
+            # correction branch's terminal affine map is zero initialized.
+            nn.init.zeros_(self.rank_mlp[3].weight)
+            nn.init.zeros_(self.rank_mlp[3].bias)
         self.a_head = nn.Linear(config.hidden, 3) if config.enable_a_head else None
         self.e_head = nn.Linear(config.hidden, 4) if config.enable_e_head else None
 
@@ -202,6 +225,8 @@ class DynamicEdgeRanker(nn.Module):
         candidate_mask: Optional[Tensor] = None,
         dense_similarity: Optional[Tensor] = None,
         dense_similarity_mask: Optional[Tensor] = None,
+        base_score: Optional[Tensor] = None,
+        base_score_mask: Optional[Tensor] = None,
         selected_fraction: Optional[Tensor] = None,
         no_edge: bool = False,
         disable_context: bool = False,
@@ -251,6 +276,18 @@ class DynamicEdgeRanker(nn.Module):
         _require_bool("dense_similarity_mask", dense_similarity_mask, target_content.shape[:2])
         if (dense_similarity_mask & ~candidate_mask).any():
             raise ValueError("dense similarity cannot be available for an invalid candidate")
+        if base_score is None:
+            base_score = target_content.new_zeros((batch, candidates))
+        if base_score.shape != (batch, candidates):
+            raise ValueError("base_score must have shape [B,C]")
+        if base_score_mask is None:
+            base_score_mask = torch.zeros((batch, candidates), dtype=torch.bool, device=device)
+        _require_bool("base_score_mask", base_score_mask, target_content.shape[:2])
+        if (base_score_mask & ~candidate_mask).any():
+            raise ValueError("base score cannot be available for an invalid candidate")
+        if self.config.scoring_mode == "residual" and not torch.equal(base_score_mask, candidate_mask):
+            raise ValueError("residual scoring requires a base score for every candidate")
+        _require_finite("base_score", base_score, base_score_mask)
 
         if selected_fraction is None:
             selected_fraction = selected_mask.sum(1, keepdim=True).to(query_embedding.dtype) / self.config.output_k
@@ -321,7 +358,11 @@ class DynamicEdgeRanker(nn.Module):
                 ], dim=-1,
             )
             hidden_valid = self.rank_mlp[2](self.rank_mlp[1](self.rank_mlp[0](rank_input)))
-            score_valid = self.rank_mlp[3](hidden_valid).squeeze(-1)
+            raw_delta = self.rank_mlp[3](hidden_valid).squeeze(-1)
+            delta_valid = (self.config.residual_delta_scale * torch.tanh(raw_delta)
+                           if self.config.residual_delta_mode == "bounded_tanh" else raw_delta)
+            score_valid = (base_score[candidate_index] + delta_valid
+                           if self.config.scoring_mode == "residual" else delta_valid)
             scores[candidate_index] = score_valid
             hidden[candidate_index] = hidden_valid
 
@@ -329,6 +370,7 @@ class DynamicEdgeRanker(nn.Module):
         result: Dict[str, Any] = {
             "scores": scores,
             "score": scores,
+            "scoring_mode": self.config.scoring_mode,
             "candidate_mask": candidate_mask,
             "pooled_edge": pooled_edge,
             "state": state,
@@ -348,7 +390,10 @@ class DynamicEdgeRanker(nn.Module):
             },
         }
         if return_diagnostics:
-            result.update({"e0": e0, "dynamic_edge": dynamic_edge, "rank_hidden": hidden})
+            delta = scores - torch.where(base_score_mask, base_score, torch.zeros_like(base_score)) \
+                if self.config.scoring_mode == "residual" else scores
+            result.update({"e0": e0, "dynamic_edge": dynamic_edge, "rank_hidden": hidden,
+                           "base_score": base_score, "delta_score": delta})
         if self.a_head is not None:
             result["a_logits"] = self.a_head(hidden)
         if self.e_head is not None:

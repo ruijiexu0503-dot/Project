@@ -1,0 +1,5 @@
+transformers==4.51.0
+qwen-vl-utils==0.0.14
+opencv-python-headless==4.11.0.86
+PyMuPDF>=1.26,<1.27
+psutil==7.2.2

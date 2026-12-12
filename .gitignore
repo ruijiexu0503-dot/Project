@@ -24,6 +24,11 @@
 # Data, downloaded dependencies, and model weights
 data/
 external/
+/datasets/PDF_Dataset_v3/
+/DynamicEdgeGraph/datasets/pdf_dataset_v3_golden_qa_20261206/
+/DynamicEdgeGraph/dynamic_retrieval/runs/
+/parsing/runs/pdf_dataset_v3_*/
+/parsing/v3_dolphin/.secrets/
 **/models/
 **/checkpoints/
 *.safetensors
@@ -122,6 +127,7 @@ cern_advertisement_detection_pilot/*.jsonl
 
 # Local archive execution state and generated historical metric/check reports.
 # Experiment configs and reviewed labels outside current/ stay tracked.
+/current/
 /current/archive-completed.json
 /current/archive-journal.jsonl
 /current/archive-plan.json

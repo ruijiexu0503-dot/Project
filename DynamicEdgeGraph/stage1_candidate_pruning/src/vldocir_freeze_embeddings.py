@@ -37,13 +37,32 @@ def main():
  end=len(rows) if a.end is None else a.end
  if not (0 <= a.start < end <= len(rows)): raise ValueError(f"invalid range [{a.start}, {end}) for {len(rows)} views")
  is_shard=(a.start != 0 or end != len(rows))
- if not is_shard and summary_path.exists(): print(summary_path.read_text()); return
- shard_path=destination/"shards"/f"{a.start:06d}_{end:06d}.npy"
- shard_summary=destination/"shards"/f"{a.start:06d}_{end:06d}.json"
- if is_shard and shard_path.exists() and shard_summary.exists(): print(shard_summary.read_text()); return
- selected=rows[a.start:end]; texts=[x["retrieval_text"] for x in selected]
  model_path=ROOT/"EvidenceNet"/"models"/model_dir
  if not model_path.exists(): raise FileNotFoundError(model_path)
+ config_files=sorted(model_path.glob("*.json"))
+ config_hashes={x.name:digest(x) for x in config_files}
+ views_hash=digest(a.views)
+ expected_range={"start":a.start,"end":end,"total_views":len(rows)}
+ def reusable(summary, expected, vector_path):
+  if (summary.get("route")!=a.route or summary.get("views_sha256")!=views_hash
+      or summary.get("model_config_sha256")!=config_hashes
+      or summary.get("range")!=expected
+      or summary.get("embedding",{}).get("pooling")!=pooling
+      or summary.get("embedding",{}).get("padding_side")!=padding
+      or summary.get("embedding",{}).get("max_length")!=a.max_length):
+   raise ValueError(f"stale or incompatible frozen embedding artifact: {vector_path}")
+  vectors=np.load(vector_path,mmap_mode="r",allow_pickle=False)
+  if vectors.shape[0]!=expected["end"]-expected["start"]:
+   raise ValueError(f"embedding row count mismatch: {vector_path}")
+  return summary
+ if not is_shard and summary_path.exists():
+  vector_path=destination/"view_vectors.npy"
+  print(json.dumps(reusable(json.loads(summary_path.read_text()),expected_range,vector_path),sort_keys=True));return
+ shard_path=destination/"shards"/f"{a.start:06d}_{end:06d}.npy"
+ shard_summary=destination/"shards"/f"{a.start:06d}_{end:06d}.json"
+ if is_shard and shard_path.exists() and shard_summary.exists():
+  print(json.dumps(reusable(json.loads(shard_summary.read_text()),expected_range,shard_path),sort_keys=True));return
+ selected=rows[a.start:end]; texts=[x["retrieval_text"] for x in selected]
  destination.mkdir(parents=True,exist_ok=True)
  tokenizer=load_tokenizer(model_path,padding); dtype=torch.bfloat16 if a.device=="cuda" else torch.float32
  kwargs=dict(local_files_only=True,trust_remote_code=True,torch_dtype=dtype)
@@ -60,8 +79,8 @@ def main():
   chunks.append(vec.cpu().numpy().astype(np.float32,copy=False)); peak=max(peak,torch.cuda.max_memory_allocated() if a.device=="cuda" else 0)
   if start % (batch_size*100)==0 or start+batch_size>=len(texts): print(f"{a.route} embedded {min(start+batch_size,len(texts))}/{len(texts)}",flush=True)
  vectors=np.concatenate(chunks)
- config_files=sorted(model_path.glob("*.json")); summary={"route":a.route,"model_directory":str(model_path.resolve()),"model_config_sha256":{x.name:digest(x) for x in config_files},"views":len(rows),"dimensions":int(vectors.shape[1]),"view_order":"exact retrieval_views.jsonl line order","views_sha256":digest(a.views),"embedding":{"device":torch.cuda.get_device_name(0) if a.device=="cuda" else "cpu","dtype":"bfloat16" if a.device=="cuda" else "float32","pooling":pooling,"padding_side":padding,"batch_size":batch_size,"max_length":a.max_length,"elapsed_seconds":time.monotonic()-started,"peak_cuda_allocated_bytes":int(peak)},"frozen_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime())}
- summary["range"]={"start":a.start,"end":end,"total_views":len(rows)}
+ summary={"route":a.route,"model_directory":str(model_path.resolve()),"model_config_sha256":config_hashes,"views":len(rows),"dimensions":int(vectors.shape[1]),"view_order":"exact retrieval_views.jsonl line order","views_sha256":views_hash,"embedding":{"device":torch.cuda.get_device_name(0) if a.device=="cuda" else "cpu","dtype":"bfloat16" if a.device=="cuda" else "float32","pooling":pooling,"padding_side":padding,"batch_size":batch_size,"max_length":a.max_length,"elapsed_seconds":time.monotonic()-started,"peak_cuda_allocated_bytes":int(peak)},"frozen_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime())}
+ summary["range"]=expected_range
  if is_shard:
   shard_path.parent.mkdir(parents=True,exist_ok=True); np.save(shard_path,vectors)
   shard_summary.write_text(json.dumps(summary,indent=2,sort_keys=True)+"\n")

@@ -121,6 +121,19 @@ class GoldTrainerTests(unittest.TestCase):
         self.assertEqual(observed, [[], ["methods"]])
         self.assertGreater(route_updates, 0)
 
+    def test_multiple_pairs_share_forward_without_cross_pair_labels(self):
+        scores = torch.tensor([[0.2, -0.3, 0.5, 0.1]], requires_grad=True)
+        pairs = ((0, 1), (2, 3))
+        loss = trainer.state_loss(scores, (None,) * 4, preference_pairs=pairs)
+        expected = (torch.nn.functional.softplus(scores[0, 1] - scores[0, 0])
+                    + torch.nn.functional.softplus(scores[0, 3] - scores[0, 2])) / 2
+        self.assertTrue(torch.allclose(loss, expected))
+        loss.backward()
+        self.assertLess(scores.grad[0, 0], 0)
+        self.assertGreater(scores.grad[0, 1], 0)
+        self.assertLess(scores.grad[0, 2], 0)
+        self.assertGreater(scores.grad[0, 3], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

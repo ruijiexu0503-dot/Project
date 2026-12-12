@@ -193,6 +193,47 @@ class NetworkTests(unittest.TestCase):
             self.assertEqual(payload["network_version"], "network_v2_build_20261117")
             self.assertTrue(torch.allclose(expected, restored(**batch)["scores"], atol=0, rtol=0))
 
+    def test_residual_epoch_zero_exactly_replays_base_and_checkpoint(self):
+        model = DynamicEdgeRanker(config=DynamicEdgeConfig(
+            input_dim=8, context_dim=6, dim=16, hidden=32, dropout=0.0,
+            scoring_mode="residual", base_score_formula="global_log_rrf_rank_v1"))
+        batch = synthetic_batch()
+        base = torch.tensor([[0.9, 0.7, float("nan")], [0.4, float("nan"), float("nan")]])
+        batch["base_score"] = base
+        batch["base_score_mask"] = batch["candidate_mask"]
+        output = model(**batch)
+        self.assertTrue(torch.equal(output["scores"][batch["candidate_mask"]],
+                                    base[batch["candidate_mask"]]))
+        self.assertEqual(torch.count_nonzero(output["delta_score"]).item(), 0)
+        # A first update changes only the zero-initialized terminal correction
+        # layer; earlier correction features receive gradients after it moves.
+        loss = output["scores"][0, 1] - output["scores"][0, 0]
+        loss.backward()
+        self.assertGreater(model.rank_mlp[3].weight.grad.abs().sum().item(), 0)
+        self.assertEqual(model.rank_mlp[0].weight.grad.abs().sum().item(), 0)
+        metadata = {"encoder_hash": "x", "graph_hash": "x", "data_hash": "x", "random_seed": 1}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "residual.pt"
+            save_checkpoint(path, model, metadata=metadata)
+            restored, _ = load_checkpoint(path)
+            self.assertEqual(restored.config.scoring_mode, "residual")
+            self.assertTrue(torch.equal(model(**batch)["scores"], restored(**batch)["scores"]))
+
+    def test_bounded_residual_cannot_overwrite_base_by_more_than_configured_scale(self):
+        model = DynamicEdgeRanker(config=DynamicEdgeConfig(
+            input_dim=8, context_dim=6, dim=16, hidden=32, dropout=0.0,
+            scoring_mode="residual", base_score_formula="global_log_rrf_rank_v1",
+            residual_delta_mode="bounded_tanh", residual_delta_scale=0.02))
+        with torch.no_grad():
+            model.rank_mlp[3].weight.fill_(1000)
+            model.rank_mlp[3].bias.fill_(1000)
+        batch = synthetic_batch()
+        batch["base_score"] = torch.tensor([[.9, .7, 0.], [.4, 0., 0.]])
+        batch["base_score_mask"] = batch["candidate_mask"]
+        output = model(**batch)
+        delta = output["delta_score"][batch["candidate_mask"]]
+        self.assertTrue((delta.abs() <= 0.0200001).all())
+
 
 class LossTests(unittest.TestCase):
     def test_loss_is_monotonic_and_excludes_other_positives(self):

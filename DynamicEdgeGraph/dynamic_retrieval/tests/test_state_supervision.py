@@ -6,9 +6,50 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
 from state_supervision import claim_supports, load_reviews, partial_claim_counts, reversed_preferences, state_gains
+from build_qwen35_pairwise_preferences import convert_reviews, expected_pairs
+from train_gold_frozen_ranker import load_preferences
 
 
 class StateSupervisionTests(unittest.TestCase):
+    def test_pairwise_reviews_map_choices_to_node_ids_and_mask_ties(self):
+        candidates = [{"draft_id": "q", "candidate_id": "C", "selected_ids": ["S"],
+                       "paired_positive_target_ids": ["T", "T2"]}]
+        expected = expected_pairs(candidates)
+        reviews = []
+        for pair_id, pair in expected.items():
+            candidate_position = pair["candidate_display"]
+            reviews.append({"pair_id": pair_id, **pair,
+                            "choice": candidate_position if pair["comparison_target_id"] == "T" else "TIE",
+                            "confidence": 0.9, "parse_error": None})
+        qwen, combined, conflicts, report = convert_reviews(candidates, reviews, {"q"}, [])
+        self.assertEqual(len(qwen), 1)
+        self.assertEqual(conflicts, [])
+        self.assertEqual(qwen[0]["preferred_candidate_id"], "C")
+        self.assertEqual(qwen[0]["dispreferred_candidate_id"], "T")
+        self.assertEqual(combined, qwen)
+        self.assertEqual(report["ties_and_unknowns_masked"], 1)
+        self.assertEqual(report["candidate_win_position_counts"]["A"]["candidate_wins"], 1)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "preferences.jsonl"
+            path.write_text(json.dumps(qwen[0]) + "\n", encoding="utf-8")
+            indexed = load_preferences(path, [{"draft_id": "q"}], {"S", "C", "T", "T2"})
+        self.assertEqual(indexed["q"][frozenset({"S"})], [("C", "T")])
+
+    def test_pairwise_conflicts_are_reported_but_excluded_from_training(self):
+        candidates = [{"draft_id": "q", "candidate_id": "C", "selected_ids": ["S"],
+                       "paired_positive_target_ids": ["T"]}]
+        pair_id, pair = next(iter(expected_pairs(candidates).items()))
+        review = {"pair_id": pair_id, **pair, "choice": pair["candidate_display"],
+                  "confidence": 0.9, "parse_error": None}
+        baseline = [{"draft_id": "q", "selected_ids": ["S"],
+                     "preferred_candidate_id": "T", "dispreferred_candidate_id": "C",
+                     "preferred_outcome_utility": 1.0, "dispreferred_outcome_utility": 0.0}]
+        qwen, combined, conflicts, report = convert_reviews(candidates, [review], {"q"}, baseline)
+        self.assertEqual(qwen, [])
+        self.assertEqual(combined, baseline)
+        self.assertEqual(len(conflicts), 1)
+        self.assertEqual(report["conflicts_with_existing_preference"], 1)
+
     def test_indices_are_keys_and_joint_claim_needs_both_nodes(self):
         record = {
             "draft_id": "q",

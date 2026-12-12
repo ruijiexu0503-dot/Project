@@ -1,0 +1,9 @@
+{
+  "run_id": "graph",
+  "output_root": "DynamicEdgeGraph/stage1_candidate_pruning/outputs/pdf_dataset_v3_potential_edges_20261206",
+  "node_path": "DynamicEdgeGraph/stage1_candidate_pruning/outputs/pdf_dataset_v3_potential_edges_20261206/inputs/retrieval_views.jsonl",
+  "top_k": 20,
+  "structural_window": 2,
+  "routes": ["structural"],
+  "vector_routes": {}
+}

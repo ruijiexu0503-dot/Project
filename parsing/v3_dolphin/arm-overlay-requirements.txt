@@ -1,0 +1,2 @@
+# Install with pip --no-deps to retain the NVIDIA image's CUDA-matched torch.
+accelerate==1.4.0

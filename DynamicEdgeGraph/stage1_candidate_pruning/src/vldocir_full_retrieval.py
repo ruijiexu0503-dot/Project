@@ -10,7 +10,7 @@ from pathlib import Path
 _LOCAL=Path(__file__).resolve().parents[1]/'.ann_deps'
 if _LOCAL.exists():sys.path.insert(0,str(_LOCAL))
 import numpy as np
-from .common import read_jsonl,tokens
+from .common import read_jsonl,sha256,tokens
 
 ROUTES={
  'qwen3_0_6b_dense':('Qwen3-Embedding-0.6B','qwen3_0_6b_dense'),
@@ -30,10 +30,17 @@ def emit(outputs,row):
   if row['rank']<=k:f.write(line)
 def close(outputs):
  for _,f in outputs:f.close()
-def dense(views,vector_path,route,root,batch,ef_search):
+def dense(views,views_path,vector_path,route,root,batch,ef_search):
  import faiss
  vectors=np.load(vector_path,mmap_mode='r',allow_pickle=False)
  if len(vectors)!=len(views):raise ValueError(f'{route}: vector/view count mismatch')
+ summary_path=vector_path.parent/'embedding_summary.json'
+ if summary_path.exists():
+  summary=json.loads(summary_path.read_text(encoding='utf-8'))
+  if summary.get('route')!=route or summary.get('views')!=len(views) or summary.get('views_sha256')!=sha256(views_path):
+   raise ValueError(f'{route}: frozen embedding metadata does not match the retrieval views')
+  if summary.get('range',{}).get('start')!=0 or summary.get('range',{}).get('end')!=len(views):
+   raise ValueError(f'{route}: embeddings are incomplete or not in full-view order')
  mat=np.asarray(vectors,dtype=np.float32); norms=np.linalg.norm(mat,axis=1)
  if not np.isfinite(mat).all() or np.any(norms==0):raise ValueError(f'{route}: invalid vectors')
  mat=np.ascontiguousarray(mat/norms[:,None],dtype=np.float32)
@@ -73,7 +80,7 @@ def bm25(views,route,root):
 def main():
  p=argparse.ArgumentParser();p.add_argument('--views',type=Path,required=True);p.add_argument('--models-root',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--route',choices=sorted([*ROUTES,'bm25']),required=True);p.add_argument('--batch-size',type=int,default=256);p.add_argument('--ef-search',type=int,default=256);a=p.parse_args();a.output.mkdir(parents=True,exist_ok=True)
  views=[json.loads(x) for x in a.views.open() if x.strip()];started=time.perf_counter()
- stats=bm25(views,a.route,a.output) if a.route=='bm25' else dense(views,a.models_root/ROUTES[a.route][1]/'view_vectors.npy',a.route,a.output,a.batch_size,a.ef_search)
+ stats=bm25(views,a.route,a.output) if a.route=='bm25' else dense(views,a.views,a.models_root/ROUTES[a.route][1]/'view_vectors.npy',a.route,a.output,a.batch_size,a.ef_search)
  stats.update({'route':a.route,'views':len(views),'elapsed_seconds_total':time.perf_counter()-started,'peak_rss_mb':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024,'host':platform.platform(),'all_pairs_scored':False})
  pth=a.output/'route_resources';pth.mkdir(exist_ok=True);(pth/f'{a.route}.json').write_text(json.dumps(stats,indent=2,sort_keys=True)+'\n');print(json.dumps(stats,sort_keys=True))
 if __name__=='__main__':main()

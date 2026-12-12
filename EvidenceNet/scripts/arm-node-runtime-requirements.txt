@@ -1,0 +1,9 @@
+# Installed with --no-deps inside NVIDIA's ARM64 PyTorch container.
+# Versions match the validated x86 EvidenceNet environment.
+transformers==5.14.1
+tokenizers==0.22.2
+accelerate==1.14.0
+safetensors==0.8.0
+huggingface_hub==1.24.0
+qwen-vl-utils==0.0.14
+pillow==12.3.0
